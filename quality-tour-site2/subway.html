@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>迷你列车调度 - Mini Metro</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
+        body { background-color: #f0f4f8; color: #2d3748; overflow: hidden; }
+        #gameCanvas { display: block; background-color: #e2e8f0; }
+        .control-bar { position: absolute; top: 20px; left: 20px; background: white; padding: 15px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); z-index: 100; }
+        .score-display { font-size: 22px; font-weight: 600; margin-bottom: 10px; }
+        .line-selector { display: flex; gap: 8px; margin-bottom: 15px; }
+        .line-btn { width: 36px; height: 36px; border: none; border-radius: 50%; cursor: pointer; transition: transform 0.2s; }
+        .line-btn.active { transform: scale(1.2); outline: 3px solid #2d3748; }
+        .record-panel { position: absolute; top: 20px; right: 20px; background: white; padding: 15px; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); min-width: 220px; }
+        .record-title { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+        .record-item { padding: 4px 0; font-size: 14px; border-bottom: 1px solid #e2e8f0; }
+        .restart-btn { margin-top: 10px; padding: 8px 16px; background-color: #3182ce; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; }
+        .tip-text { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(255,255,255,0.95); padding: 10px 20px; border-radius: 20px; font-size: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+    <div class="control-bar">
+        <div class="score-display">📊 运送旅客: <span id="scoreVal">0</span></div>
+        <div class="line-selector">
+            <button class="line-btn active" data-color="#e53e3e" style="background-color:#e53e3e;"></button>
+            <button class="line-btn" data-color="#3182ce" style="background-color:#3182ce;"></button>
+            <button class="line-btn" data-color="#38a169" style="background-color:#38a169;"></button>
+            <button class="line-btn" data-color="#d69e2e" style="background-color:#d69e2e;"></button>
+        </div>
+        <button class="restart-btn" onclick="initGame()">重新开始</button>
+    </div>
+    <div class="record-panel">
+        <div class="record-title">📝 旅客运送记录</div>
+        <div id="recordList"></div>
+    </div>
+    <div class="tip-text">点击站点连接线路，列车会自动载客并送往对应形状站点</div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreEl = document.getElementById('scoreVal');
+        const recordListEl = document.getElementById('recordList');
+
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        resizeCanvas();
+        window.addEventListener('resize', () => {
+            resizeCanvas();
+            render();
+        });
+
+        let stations = [];
+        let lines = [];
+        let trains = [];
+        let score = 0;
+        let selectedLineColor = '#e53e3e';
+        let tempSelectedStation = null;
+        let passengerRecords = [];
+        const stationShapes = ['circle', 'square', 'triangle', 'diamond'];
+        const stationColors = ['#f56565', '#4299e1', '#48bb78', '#ed8936'];
+
+        function createStation(x, y) {
+            const shape = stationShapes[Math.floor(Math.random() * stationShapes.length)];
+            const passengers = [];
+            for(let i=0; i<Math.floor(Math.random()*3)+1; i++) {
+                const targetShape = stationShapes[Math.floor(Math.random() * stationShapes.length)];
+                if(targetShape !== shape) passengers.push(targetShape);
+            }
+            return { x, y, shape, passengers };
+        }
+
+        function initGame() {
+            stations = [];
+            lines = [];
+            trains = [];
+            score = 0;
+            tempSelectedStation = null;
+            passengerRecords = [];
+            scoreEl.textContent = score;
+            recordListEl.innerHTML = '';
+
+            // 生成6个初始站点
+            for(let i=0; i<6; i++) {
+                stations.push(createStation(
+                    150 + Math.random() * (canvas.width - 300),
+                    150 + Math.random() * (canvas.height - 300)
+                ));
+            }
+        }
+
+        // 线路选择事件
+        document.querySelectorAll('.line-btn').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                document.querySelectorAll('.line-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                selectedLineColor = btn.dataset.color;
+            })
+        })
+
+        // 站点点击逻辑
+        canvas.addEventListener('click', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const clickX = e.clientX - rect.left;
+            const clickY = e.clientY - rect.top;
+
+            for(let station of stations) {
+                const dist = Math.hypot(clickX - station.x, clickY - station.y);
+                if(dist < 30) {
+                    if(!tempSelectedStation) {
+                        tempSelectedStation = station;
+                    } else if(tempSelectedStation !== station) {
+                        lines.push({
+                            from: tempSelectedStation,
+                            to: station,
+                            color: selectedLineColor
+                        });
+                        // 在线路上生成列车
+                        trains.push({
+                            lineFrom: tempSelectedStation,
+                            lineTo: station,
+                            x: tempSelectedStation.x,
+                            y: tempSelectedStation.y,
+                            speed: 2,
+                            direction: 1,
+                            carryingPassenger: null
+                        })
+                        tempSelectedStation = null;
+                    }
+                    break;
+                }
+            }
+        })
+
+        function updateTrains() {
+            for(let train of trains) {
+                // 列车驶向目的地
+                if(train.direction === 1) {
+                    const dx = train.lineTo.x - train.x;
+                    const dy = train.lineTo.y - train.y;
+                    const dist = Math.hypot(dx, dy);
+                    if(dist > train.speed) {
+                        train.x += (dx / dist) * train.speed;
+                        train.y += (dy / dist) * train.speed;
+                    } else {
+                        train.x = train.lineTo.x;
+                        train.y = train.lineTo.y;
+                        // 到达站点，处理乘客逻辑
+                        handleStationArrive(train, train.lineTo);
+                        train.direction = -1;
+                    }
+                } else {
+                    const dx = train.lineFrom.x - train.x;
+                    const dy = train.lineFrom.y - train.y;
+                    const dist = Math.hypot(dx, dy);
+                    if(dist > train.speed) {
+                        train.x += (dx / dist) * train.speed;
+                        train.y += (dy / dist) * train.speed;
+                    } else {
+                        train.x = train.lineFrom.x;
+                        train.y = train.lineFrom.y;
+                        handleStationArrive(train, train.lineFrom);
+                        train.direction = 1;
+                    }
+                }
+            }
+        }
+
+        function handleStationArrive(train, station) {
+            // 如果列车有载客，检查是否是目标站点
+            if(train.carryingPassenger) {
+                if(station.shape === train.carryingPassenger) {
+                    // 成功送达
+                    score++;
+                    scoreEl.textContent = score;
+                    const time = new Date().toLocaleTimeString();
+                    passengerRecords.unshift(`<div class="record-item">${time} 送达1名${getShapeName(train.carryingPassenger)}乘客</div>`);
+                    if(passengerRecords.length > 10) passengerRecords.pop();
+                    recordListEl.innerHTML = passengerRecords.join('');
+                    train.carryingPassenger = null;
+                }
+            }
+            // 空车就载客
+            if(!train.carryingPassenger && station.passengers.length > 0) {
+                train.carryingPassenger = station.passengers.shift();
+            }
+        }
+
+        function getShapeName(shape) {
+            const map = {
+                'circle': '圆形',
+                'square': '方形',
+                'triangle': '三角',
+                'diamond': '菱形'
+            };
+            return map[shape] || shape;
+        }
+
+        function drawStation(station) {
+            ctx.save();
+            ctx.fillStyle = stationColors[stationShapes.indexOf(station.shape)];
+            ctx.beginPath();
+            if(station.shape === 'circle') ctx.arc(station.x, station.y, 24, 0, Math.PI*2);
+            else if(station.shape === 'square') ctx.rect(station.x-22, station.y-22, 44, 44);
+            else if(station.shape === 'triangle') {
+                ctx.moveTo(station.x, station.y-26);
+                ctx.lineTo(station.x+24, station.y+22);
+                ctx.lineTo(station.x-24, station.y+22);
+                ctx.closePath();
+            } else if(station.shape === 'diamond') {
+                ctx.moveTo(station.x, station.y-26);
+                ctx.lineTo(station.x+22, station.y);
+                ctx.lineTo(station.x, station.y+26);
+                ctx.lineTo(station.x-22, station.y);
+                ctx.closePath();
+            }
+            ctx.fill();
+
+            // 绘制站内等待乘客
+            station.passengers.forEach((p, idx) => {
+                const px = station.x + (idx%2 - 0.5)*20;
+                const py = station.y + 35 + Math.floor(idx/2)*18;
+                ctx.fillStyle = '#2d3748';
+                ctx.beginPath();
+                if(p === 'circle') ctx.arc(px, py, 7, 0, Math.PI*2);
+                else if(p === 'square') ctx.rect(px-6, py-6, 12, 12);
+                else if(p === 'triangle') {
+                    ctx.moveTo(px, py-7);
+                    ctx.lineTo(px+6, py+6);
+                    ctx.lineTo(px-6, py+6);
+                    ctx.closePath();
+                } else if(p === 'diamond') {
+                    ctx.moveTo(px, py-7);
+                    ctx.lineTo(px+6, py);
+                    ctx.lineTo(px, py+7);
+                    ctx.lineTo(px-6, py);
+                    ctx.closePath();
+                }
+                ctx.fill();
+            })
+            ctx.restore();
+        }
+
+        function drawLines() {
+            lines.forEach(line => {
+                ctx.strokeStyle = line.color;
+                ctx.lineWidth = 8;
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                ctx.moveTo(line.from.x, line.from.y);
+                ctx.lineTo(line.to.x, line.to.y);
+                ctx.stroke();
+            })
+        }
+
+        function drawTrains() {
+            trains.forEach(train => {
+                ctx.fillStyle = '#2d3748';
+                ctx.beginPath();
+                ctx.arc(train.x, train.y, 14, 0, Math.PI*2);
+                ctx.fill();
+                ctx.fillStyle = 'white';
+                ctx.font = 'bold 11px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('🚇', train.x, train.y);
+            })
+        }
+
+        function render() {
+            ctx.clearRect(0,0,canvas.width,canvas.height);
+            drawLines();
+            stations.forEach(drawStation);
+            drawTrains();
+            updateTrains();
+            requestAnimationFrame(render);
+        }
+
+        initGame();
+        render();
+    </script>
+</body>
+</html>
